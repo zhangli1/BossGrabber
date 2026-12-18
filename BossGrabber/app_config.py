@@ -142,7 +142,7 @@ def exe_dir() -> Path:
 DEFAULT_SETTINGS = {
     "city_name": "全国",
     "city_code": "100010000",
-    "keyword": "",
+    "keyword": "",          # 岗位关键词：英文逗号分隔多个（如 go,golang,python），逐个搜索合并结果；留空则抓默认列表
     "salary_min": "",        # K，留空不限
     "salary_max": "",        # K，留空不限
     "boss_active": BOSS_ACTIVE_ALL,
@@ -373,6 +373,26 @@ def title_matches_whitelist(job_name, keywords_str) -> bool:
         if kw and kw in nm:
             return True
     return False
+
+
+def parse_keyword_list(keywords_str) -> list:
+    """把岗位关键词字符串解析为关键词列表。
+
+    与标题白/黑名单保持一致：按英文逗号/中文逗号/分号/换行分隔，逐个 strip，
+    去空、去重且保留首次出现顺序。
+    空串（或解析后全空）返回 [""]，表示"不指定关键词，抓默认列表"，与改造前
+    单关键词留空时的行为保持一致。
+    """
+    if not keywords_str:
+        return [""]
+    seen = set()
+    out = []
+    for kw in re.split(r"[,，;；\n\r]+", str(keywords_str)):
+        kw = kw.strip()
+        if kw and kw not in seen:
+            seen.add(kw)
+            out.append(kw)
+    return out or [""]
 
 
 def job_filter_reject_reason(job_name, salary_desc, active_time_desc, settings: dict) -> str:

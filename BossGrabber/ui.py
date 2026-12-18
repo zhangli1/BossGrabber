@@ -88,7 +88,7 @@ class App:
         ttk.Entry(f1, textvariable=self.var_city_code, width=12).grid(row=0, column=3, **pad)
 
         ttk.Label(f1, text="岗位关键词：").grid(row=0, column=4, sticky="e", **pad)
-        ttk.Entry(f1, textvariable=self.var_keyword, width=20).grid(row=0, column=5, **pad)
+        ttk.Entry(f1, textvariable=self.var_keyword, width=28).grid(row=0, column=5, **pad)
 
         ttk.Label(f1, text="Boss活跃：").grid(row=1, column=0, sticky="e", **pad)
         ttk.Combobox(f1, textvariable=self.var_boss, width=12,
@@ -120,7 +120,8 @@ class App:
         ttk.Label(f1, text="白名单：逗号/换行分隔，命中任一才保留；留空则不限制。",
                   foreground="gray").grid(row=4, column=3, columnspan=3, sticky="w", **pad)
 
-        ttk.Label(f1, text="标题排除：逗号/换行分隔，命中任一即排除（如 外包,实习）。  "
+        ttk.Label(f1, text="岗位关键词：多个用英文逗号分隔（如 go,golang,python），逐个搜索合并结果；留空抓默认列表。  "
+                        "标题排除：逗号/换行分隔，命中任一即排除（如 外包,实习）。  "
                         "静默时段：每行 HH:MM-HH:MM，支持跨天（如 23:00-09:00）。",
                   foreground="gray").grid(row=5, column=0, columnspan=6, sticky="w", **pad)
         f1.columnconfigure(5, weight=1)
