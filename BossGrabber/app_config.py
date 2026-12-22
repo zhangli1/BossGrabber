@@ -54,6 +54,9 @@ CITY_CODES = {
     "东莞": "101281600",
 }
 
+# 城市代码反查表：code -> 名称（未知 code 回退用 code 本身作名称，避免手填名称与代码错位）
+CITY_NAMES_BY_CODE = {code: name for name, code in CITY_CODES.items()}
+
 # 抓取接口的 URL 特征（拦截响应用）
 JOB_API_HINTS = (
     "zpgeek/search/joblist.json",
@@ -140,13 +143,16 @@ def exe_dir() -> Path:
 # ---------- 设置持久化 ----------
 
 DEFAULT_SETTINGS = {
-    "city_name": "全国",
-    "city_code": "100010000",
+    "city_name": "全国",          # 展示用：城市名称，英文逗号分隔多个（与 city_code 一一对应）
+    "city_code": "100010000",      # 城市代码：英文逗号分隔多个，逐个搜索合并结果；留空/默认抓全国
     "keyword": "",          # 岗位关键词：英文逗号分隔多个（如 go,golang,python），逐个搜索合并结果；留空则抓默认列表
     "salary_min": "",        # K，留空不限
     "salary_max": "",        # K，留空不限
     "boss_active": BOSS_ACTIVE_ALL,
     "max_pages": 5,
+    "pace_level": "平衡",    # 抓取节奏档位：保守/平衡/激进，映射到 PACE_PRESETS
+    "auto_slider": False,    # 遇人机验证是否自动拖滑块（默认关，失败易加重风控）
+    "prevent_sleep": True,   # 运行期间阻止系统睡眠/现代待机（锁屏后仍能继续抓取）；关闭则用系统默认电源设置
     "greet_enabled": False,
     "greet_phrases": "您好，我对这个岗位很感兴趣，方便聊聊吗？\n你好，看到贵司的岗位很匹配，想进一步沟通。",
     "greet_max_per_round": 5,
@@ -174,6 +180,54 @@ def save_settings(data: dict) -> None:
         settings_path().write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     except Exception:
         pass
+
+
+# ---------- 抓取节奏档位（反爬/人类行为调参） ----------
+# 数值越大越慢越像真人、越安全，但吞吐越低。界面可选档位。
+PACE_LEVELS = ["保守", "平衡", "激进"]
+PACE_PRESETS = {
+    "保守": {
+        "page_dwell": (15, 30),        # 每页抓到数据后的阅读停留（秒）
+        "page_gap": (3, 6),            # 翻页额外间隔（秒，叠加在阅读停留之后）
+        "kw_gap": (30, 60),            # 切换关键词之间的停顿（秒）
+        "city_gap": (40, 70),          # 切换城市之间的停顿（秒）
+        "detail_count": (4, 8),        # 每个城市集中浏览的岗位详情数量（个）
+        "detail_dwell": (8, 16),       # 单个详情浏览停留（秒）
+        "detail_gap": (3, 7),          # 两个详情之间返回列表后的停顿（秒）
+        "max_pages_per_round": 10,     # 单轮总页数上限（跨所有城市×关键词）
+        "backoff_factor": 3,           # 遇风控信号后，下一轮等待时间的退避倍数
+        "wander": True,                # 停留期间是否穿插鼠标游走/小幅滚动
+    },
+    "平衡": {
+        "page_dwell": (8, 18),
+        "page_gap": (2, 4.5),
+        "kw_gap": (15, 30),
+        "city_gap": (20, 40),
+        "detail_count": (3, 6),
+        "detail_dwell": (6, 14),
+        "detail_gap": (2, 5),
+        "max_pages_per_round": 15,
+        "backoff_factor": 2,
+        "wander": True,
+    },
+    "激进": {
+        "page_dwell": (3, 7),
+        "page_gap": (1.5, 3),
+        "kw_gap": (6, 12),
+        "city_gap": (8, 16),
+        "detail_count": (1, 3),
+        "detail_dwell": (3, 7),
+        "detail_gap": (1, 3),
+        "max_pages_per_round": 25,
+        "backoff_factor": 1.5,
+        "wander": False,
+    },
+}
+
+
+def get_pace(level: str) -> dict:
+    """按档位名取参数集；未知档位回退到「平衡」。"""
+    return PACE_PRESETS.get(level, PACE_PRESETS["平衡"])
 
 
 # ---------- 薪资解析 ----------
@@ -393,6 +447,34 @@ def parse_keyword_list(keywords_str) -> list:
             seen.add(kw)
             out.append(kw)
     return out or [""]
+
+
+def city_name_of(code) -> str:
+    """城市代码 -> 展示名称；未知代码回退为代码本身（空则回退“全国”）。"""
+    c = str(code).strip()
+    return CITY_NAMES_BY_CODE.get(c, c or "全国")
+
+
+def parse_city_list(city_code_str) -> list:
+    """把城市代码字符串解析为 [(code, name), ...] 列表。
+
+    与关键词保持一致：按英文逗号/中文逗号/分号/换行分隔，逐个 strip，
+    去空、去重且保留首次出现顺序。
+    空串（或解析后全空）回退为 [("100010000", "全国")]，与旧版单城市留空时
+    抓全国的行为一致。
+    名称统一由 code 反查 CITY_NAMES_BY_CODE 得到（未知 code 用 code 本身），
+    避免手填名称与代码错位。
+    """
+    seen = set()
+    codes = []
+    for c in re.split(r"[,，;；\n\r]+", str(city_code_str or "")):
+        c = c.strip()
+        if c and c not in seen:
+            seen.add(c)
+            codes.append(c)
+    if not codes:
+        codes = ["100010000"]
+    return [(c, city_name_of(c)) for c in codes]
 
 
 def job_filter_reject_reason(job_name, salary_desc, active_time_desc, settings: dict) -> str:

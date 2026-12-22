@@ -84,7 +84,9 @@ class Greeter:
             time.sleep(0.5)
         return False
 
-    def run_once(self, settings: dict) -> dict:
+    def run_once(self, settings: dict, stop_check=None) -> dict:
+        self.stop_check = stop_check
+        self.auto_slider = bool(settings.get("auto_slider"))
         if not settings.get("greet_enabled"):
             return {"done": 0}
         phrases = self._phrases(settings.get("greet_phrases") or "")
@@ -152,16 +154,18 @@ class Greeter:
                     done += 1
             except Exception as e:
                 self.log("打招呼异常（%s）：%s" % (job.get("job_name"), e))
-            # 限速：每次沟通间随机停顿
-            time.sleep(random.uniform(4.0, 8.0))
+            # 限速：每次沟通间随机停顿（可被停止中断）
+            self.bm._wait(random.uniform(4.0, 8.0), self.stop_check)
         self.log("本轮打招呼完成：成功 %d / %d。" % (done, len(jobs)))
         return {"done": done, "total": len(jobs)}
 
     def _greet_one(self, job: dict, phrases: List[str]) -> bool:
         eid = job["encrypt_job_id"]
         detail_url = "https://www.zhipin.com/job_detail/%s.html" % eid
-        self.bm.handle_verification()
+        self.bm.handle_verification(auto_slider=self.auto_slider, stop_check=self.stop_check)
         self.bm.navigate(detail_url)
+        # 打开详情后先停一下读岗位，再点沟通（更像真人）
+        self.bm.dwell_read(2, 5, wander=True, stop_check=self.stop_check)
 
         # 1) 点「立即沟通 / 打招呼」（聊天窗可能在新标签页打开）
         start = self.bm.page.locator(
@@ -192,7 +196,7 @@ class Greeter:
             self.bm.page = target  # 后续 bm 方法都在聊天页操作
 
         if self.bm.detect_verification():
-            self.bm.handle_verification()
+            self.bm.handle_verification(auto_slider=self.auto_slider, stop_check=self.stop_check)
 
         # Boss 侧硬门禁②：会话里若已存在我方消息，说明此前已打招呼，标记跳过绝不重发
         if self._chat_has_my_message(target):

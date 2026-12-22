@@ -6,7 +6,7 @@ import threading
 import time
 from queue import Queue
 from tkinter import (
-    Tk, StringVar, IntVar, BooleanVar, END, BOTH, X, Y, LEFT, RIGHT, TOP, BOTTOM,
+    Tk, StringVar, IntVar, BooleanVar, Menu, END, BOTH, X, Y, LEFT, RIGHT, TOP, BOTTOM,
     filedialog, messagebox,
 )
 from tkinter import ttk
@@ -22,8 +22,8 @@ class App:
     def __init__(self, root: Tk):
         self.root = root
         root.title(app_config.APP_TITLE)
-        root.geometry("980x720")
-        root.minsize(860, 620)
+        root.geometry("1200x740")
+        root.minsize(1080, 640)
 
         self.settings = app_config.load_settings()
         self.q = Queue()
@@ -47,8 +47,12 @@ class App:
     # ---------------- 变量 ----------------
     def _build_vars(self):
         s = self.settings
-        self.var_city = StringVar(value=s.get("city_name", "全国"))
-        self.var_city_code = StringVar(value=s.get("city_code", "100010000"))
+        cities0 = app_config.parse_city_list(s.get("city_code", "") or "")
+        self.var_city_code = StringVar(value=",".join(c for c, _ in cities0))
+        self.var_city_display = StringVar(value="已选城市：" + "、".join(nm for _, nm in cities0))
+        self.var_city_btn = StringVar(value="选择城市")
+        self.city_menu_vars = {code: BooleanVar(value=False) for code in app_config.CITY_CODES.values()}
+        self._refresh_city_display()
         self.var_keyword = StringVar(value=s.get("keyword", ""))
         self.var_smin = StringVar(value=str(s.get("salary_min", "") or ""))
         self.var_smax = StringVar(value=str(s.get("salary_max", "") or ""))
@@ -62,6 +66,9 @@ class App:
         self.var_title_exclude = StringVar(value=s.get("title_exclude_keywords", "") or "")
         self.var_title_whitelist = StringVar(value=s.get("title_whitelist_keywords", "") or "")
         self.var_quiet = StringVar(value=s.get("quiet_periods", "") or "")
+        self.var_pace = StringVar(value=s.get("pace_level", "平衡") or "平衡")
+        self.var_auto_slider = BooleanVar(value=bool(s.get("auto_slider")))
+        self.var_prevent_sleep = BooleanVar(value=bool(s.get("prevent_sleep", True)))
 
     # ---------------- 界面 ----------------
     def _build_ui(self):
@@ -80,15 +87,22 @@ class App:
         f1.pack(side=TOP, fill=X, padx=8, pady=6)
 
         ttk.Label(f1, text="城市：").grid(row=0, column=0, sticky="e", **pad)
-        city_box = ttk.Combobox(f1, textvariable=self.var_city, width=12,
-                                values=list(app_config.CITY_CODES.keys()))
-        city_box.grid(row=0, column=1, **pad)
-        city_box.bind("<<ComboboxSelected>>", self._on_city_change)
+        city_btn = ttk.Menubutton(f1, textvariable=self.var_city_btn, width=14)
+        city_btn.grid(row=0, column=1, **pad)
+        city_menu = Menu(city_btn, tearoff=0)
+        for name, code in app_config.CITY_CODES.items():
+            city_menu.add_checkbutton(label=name, variable=self.city_menu_vars[code],
+                                      command=lambda c=code: self._on_city_menu_toggle(c))
+        city_btn.config(menu=city_menu)
         ttk.Label(f1, text="城市代码：").grid(row=0, column=2, sticky="e", **pad)
-        ttk.Entry(f1, textvariable=self.var_city_code, width=12).grid(row=0, column=3, **pad)
+        city_code_entry = ttk.Entry(f1, textvariable=self.var_city_code, width=18)
+        city_code_entry.grid(row=0, column=3, **pad)
+        city_code_entry.bind("<KeyRelease>", self._on_city_code_edit)
+        ttk.Label(f1, textvariable=self.var_city_display, foreground="gray").grid(
+            row=0, column=7, sticky="w", **pad)
 
         ttk.Label(f1, text="岗位关键词：").grid(row=0, column=4, sticky="e", **pad)
-        ttk.Entry(f1, textvariable=self.var_keyword, width=28).grid(row=0, column=5, **pad)
+        ttk.Entry(f1, textvariable=self.var_keyword, width=22).grid(row=0, column=5, **pad)
 
         ttk.Label(f1, text="Boss活跃：").grid(row=1, column=0, sticky="e", **pad)
         ttk.Combobox(f1, textvariable=self.var_boss, width=12,
@@ -106,6 +120,14 @@ class App:
         ttk.Entry(f1, textvariable=self.var_interval, width=8).grid(row=2, column=3, **pad)
         ttk.Label(f1, text="随机抖动(±秒)：").grid(row=2, column=4, sticky="e", **pad)
         ttk.Entry(f1, textvariable=self.var_jitter, width=8).grid(row=2, column=5, **pad)
+        ttk.Label(f1, text="节奏档位：").grid(row=2, column=6, sticky="e", **pad)
+        ttk.Combobox(f1, textvariable=self.var_pace, width=8,
+                     values=app_config.PACE_LEVELS, state="readonly"
+                     ).grid(row=2, column=7, **pad)
+        ttk.Checkbutton(f1, text="自动滑块", variable=self.var_auto_slider).grid(
+            row=2, column=8, sticky="w", **pad)
+        ttk.Checkbutton(f1, text="阻止系统睡眠", variable=self.var_prevent_sleep).grid(
+            row=2, column=9, sticky="w", **pad)
 
         ttk.Label(f1, text="标题排除关键字：").grid(row=3, column=0, sticky="e", **pad)
         ttk.Entry(f1, textvariable=self.var_title_exclude, width=24).grid(
@@ -120,10 +142,12 @@ class App:
         ttk.Label(f1, text="白名单：逗号/换行分隔，命中任一才保留；留空则不限制。",
                   foreground="gray").grid(row=4, column=3, columnspan=3, sticky="w", **pad)
 
-        ttk.Label(f1, text="岗位关键词：多个用英文逗号分隔（如 go,golang,python），逐个搜索合并结果；留空抓默认列表。  "
+        ttk.Label(f1, text="城市：下拉可勾选多个，或城市代码框英文逗号分隔多个；留空默认全国。  "
+                        "岗位关键词：多个用英文逗号分隔（如 go,golang,python），逐个搜索合并结果；留空抓默认列表。  "
                         "标题排除：逗号/换行分隔，命中任一即排除（如 外包,实习）。  "
-                        "静默时段：每行 HH:MM-HH:MM，支持跨天（如 23:00-09:00）。",
-                  foreground="gray").grid(row=5, column=0, columnspan=6, sticky="w", **pad)
+                        "静默时段：每行 HH:MM-HH:MM，支持跨天（如 23:00-09:00）。  "
+                        "节奏档位：越慢越像真人越安全（刚被封建议保守/平衡）；自动滑块默认关，遇验证请手动完成。",
+                  foreground="gray").grid(row=5, column=0, columnspan=9, sticky="w", **pad)
         f1.columnconfigure(5, weight=1)
 
         # 打招呼区
@@ -165,16 +189,34 @@ class App:
         self.txt_log.config(yscrollcommand=sb.set)
 
     # ---------------- 事件 ----------------
-    def _on_city_change(self, _evt=None):
-        name = self.var_city.get()
-        code = app_config.CITY_CODES.get(name)
-        if code:
-            self.var_city_code.set(code)
+    def _on_city_menu_toggle(self, code):
+        # 勾选/取消下拉城市项后，按勾选状态重建城市代码列表（保持字典顺序）
+        codes = [c for c, v in self.city_menu_vars.items() if v.get()]
+        self.var_city_code.set(",".join(codes) if codes else "100010000")
+        self._refresh_city_display()
+
+    def _on_city_code_edit(self, _evt=None):
+        # 手动编辑城市代码框时，同步刷新展示与下拉勾选状态
+        self._refresh_city_display()
+
+    def _refresh_city_display(self):
+        cities = app_config.parse_city_list(self.var_city_code.get())
+        names = [nm for _, nm in cities]
+        self.var_city_display.set("已选城市：" + "、".join(names))
+        # 同步下拉勾选状态（兼容手动编辑代码框）
+        selected = {c for c, _ in cities}
+        for code, var in self.city_menu_vars.items():
+            var.set(code in selected)
+        # 下拉按钮摘要
+        if len(names) <= 2:
+            self.var_city_btn.set("、".join(names) if names else "选择城市")
+        else:
+            self.var_city_btn.set("、".join(names[:2]) + " +%d" % (len(names) - 2))
 
     def collect_settings(self) -> dict:
         s = {
-            "city_name": self.var_city.get(),
             "city_code": self.var_city_code.get().strip(),
+            "city_name": ",".join(nm for _, nm in app_config.parse_city_list(self.var_city_code.get())),
             "keyword": self.var_keyword.get().strip(),
             "salary_min": self.var_smin.get().strip(),
             "salary_max": self.var_smax.get().strip(),
@@ -188,6 +230,9 @@ class App:
             "title_exclude_keywords": self.var_title_exclude.get().strip(),
             "title_whitelist_keywords": self.var_title_whitelist.get().strip(),
             "quiet_periods": self.var_quiet.get().strip(),
+            "pace_level": self.var_pace.get() or "平衡",
+            "auto_slider": self.var_auto_slider.get(),
+            "prevent_sleep": self.var_prevent_sleep.get(),
         }
         app_config.save_settings(s)
         return s
