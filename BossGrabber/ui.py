@@ -69,6 +69,7 @@ class App:
         self.var_pace = StringVar(value=s.get("pace_level", "平衡") or "平衡")
         self.var_auto_slider = BooleanVar(value=bool(s.get("auto_slider")))
         self.var_prevent_sleep = BooleanVar(value=bool(s.get("prevent_sleep", True)))
+        self.var_whitelist_match_body = BooleanVar(value=bool(s.get("whitelist_match_body", True)))
 
     # ---------------- 界面 ----------------
     def _build_ui(self):
@@ -141,6 +142,8 @@ class App:
             row=4, column=1, columnspan=2, sticky="ew", **pad)
         ttk.Label(f1, text="白名单：逗号/换行分隔，命中任一才保留；留空则不限制。",
                   foreground="gray").grid(row=4, column=3, columnspan=3, sticky="w", **pad)
+        ttk.Checkbutton(f1, text="正文也匹配白名单", variable=self.var_whitelist_match_body).grid(
+            row=4, column=6, sticky="w", **pad)
 
         ttk.Label(f1, text="城市：下拉可勾选多个，或城市代码框英文逗号分隔多个；留空默认全国。  "
                         "岗位关键词：多个用英文逗号分隔（如 go,golang,python），逐个搜索合并结果；留空抓默认列表。  "
@@ -233,6 +236,7 @@ class App:
             "pace_level": self.var_pace.get() or "平衡",
             "auto_slider": self.var_auto_slider.get(),
             "prevent_sleep": self.var_prevent_sleep.get(),
+            "whitelist_match_body": self.var_whitelist_match_body.get(),
         }
         app_config.save_settings(s)
         return s

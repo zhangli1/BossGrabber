@@ -160,6 +160,7 @@ DEFAULT_SETTINGS = {
     "jitter_seconds": 15,
     "title_exclude_keywords": "",   # 标题黑名单：逗号/换行分隔，命中任一即排除
     "title_whitelist_keywords": "", # 标题白名单：逗号/换行分隔，命中任一才保留；留空则不限制
+    "whitelist_match_body": True,   # 白名单也匹配岗位详情正文：标题未命中但正文命中关键字的岗位，打招呼前打开详情页二次校验
     "quiet_periods": "",            # 静默时段：每行 HH:MM-HH:MM，支持跨天（如 23:00-09:00）
 }
 
@@ -413,20 +414,29 @@ def title_excluded(job_name, keywords_str) -> bool:
     return False
 
 
+def matches_whitelist(text, keywords_str) -> bool:
+    """白名单通用匹配：任意文本命中任一关键字即返回 True（应保留）。
+
+    keywords_str: 用逗号/分号/换行分隔的关键字列表，命中任一即通过。
+    留空则不限制（返回 True，全部通过）。供标题与详情正文共用同一套规则。
+    """
+    if not text or not keywords_str:
+        return True
+    txt = str(text)
+    for kw in re.split(r"[,，;；\n\r]+", str(keywords_str)):
+        kw = kw.strip()
+        if kw and kw in txt:
+            return True
+    return False
+
+
 def title_matches_whitelist(job_name, keywords_str) -> bool:
     """标题白名单：命中任一关键字即返回 True（应保留）。
 
     keywords_str: 用逗号/分号/换行分隔的关键字列表，命中任一即通过。
     留空则不限制（返回 True，全部通过）。
     """
-    if not job_name or not keywords_str:
-        return True
-    nm = str(job_name)
-    for kw in re.split(r"[,，;；\n\r]+", str(keywords_str)):
-        kw = kw.strip()
-        if kw and kw in nm:
-            return True
-    return False
+    return matches_whitelist(job_name, keywords_str)
 
 
 def parse_keyword_list(keywords_str) -> list:
@@ -477,11 +487,13 @@ def parse_city_list(city_code_str) -> list:
     return [(c, city_name_of(c)) for c in codes]
 
 
-def job_filter_reject_reason(job_name, salary_desc, active_time_desc, settings: dict) -> str:
+def job_filter_reject_reason(job_name, salary_desc, active_time_desc, settings: dict,
+                             job_desc: str = "") -> str:
     """对岗位做完整过滤判断，返回第一个不满足条件的原因；全部通过返回空串。
 
     条件为 AND 关系（任一不满足即拒绝），判定顺序：
-      1. 标题白名单：命中任一关键字（留空不限）
+      1. 白名单：标题命中任一关键字（留空不限）；标题未命中时若传入 job_desc
+         且正文命中任一关键字，亦视为通过
       2. 标题黑名单：不得命中任一关键字
       3. 薪资范围：与 [min, max] 有交集（留空不限）
       4. Boss 活跃度：匹配用户选择
@@ -489,8 +501,10 @@ def job_filter_reject_reason(job_name, salary_desc, active_time_desc, settings: 
     纯函数、无副作用，供 scraper（抓取入库）与 greeter（打招呼）复用同一套规则，
     避免旧数据绕过过滤被打招呼。
     """
-    if not title_matches_whitelist(job_name, settings.get("title_whitelist_keywords") or ""):
-        return "标题白名单未命中"
+    kw = settings.get("title_whitelist_keywords") or ""
+    if not title_matches_whitelist(job_name, kw):
+        if not (job_desc and matches_whitelist(job_desc, kw)):
+            return "标题白名单未命中"
     if title_excluded(job_name, settings.get("title_exclude_keywords") or ""):
         return "命中标题黑名单"
     if not salary_in_range(salary_desc, settings.get("salary_min") or "",

@@ -260,6 +260,33 @@ class BrowserManager:
                 except Exception:
                     pass
 
+    def extract_job_detail_text(self) -> str:
+        """提取当前详情页的岗位正文文本（职位描述/任职要求等）。
+
+        优先取正文容器，取不到则回退页面可见文本（截断），用于白名单关键字匹配。
+        任何异常都返回空串，绝不影响主流程。
+        """
+        try:
+            return self.page.evaluate(
+                """() => {
+                    const sels = [
+                        '.job-sec-text', '.job-detail-section .text',
+                        '.detail-content', '[class*="job-sec"]', '.job-detail',
+                        '.position-content', '.text'
+                    ];
+                    for (const s of sels) {
+                        const el = document.querySelector(s);
+                        if (el) {
+                            const t = (el.innerText || '').trim();
+                            if (t.length >= 20) return t;
+                        }
+                    }
+                    return (document.body ? (document.body.innerText || '') : '').slice(0, 6000);
+                }"""
+            ) or ""
+        except Exception:
+            return ""
+
     def browse_job_detail(self, job, dwell_range, stop_check=None, list_url=None):
         """点开指定岗位详情浏览再返回列表。失败绝不影响主流程，返回是否成功。"""
         eid = job.get("encryptJobId") or job.get("jobId")

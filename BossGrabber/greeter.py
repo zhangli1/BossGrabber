@@ -111,16 +111,28 @@ class Greeter:
                 continue
             pending.append(job)
         jobs = pending
-        # 用当前过滤条件（白名单/黑名单/薪资/Boss活跃）再筛一遍：
-        # 旧数据是在条件生效前入库的，也必须过一遍，防止漏打招呼给垃圾岗位。
+        # 用当前过滤条件再筛一遍（旧数据是条件生效前入库的，也必须过一遍，防止漏打招呼给垃圾岗位）。
+        # 白名单单独分派：标题命中 → 直接打招呼；标题未命中 → 若开启正文匹配，
+        # 留到打开详情页后校验正文（见 _greet_one），否则当场跳过。
+        whitelist_kw = settings.get("title_whitelist_keywords") or ""
+        match_body = bool(settings.get("whitelist_match_body", True))
+        greet_queue = []   # 标题已命中白名单，直接打招呼
+        body_check = []    # 标题未命中，待详情页正文校验
         if jobs:
-            kept = []
             skipped = 0
             for job in jobs:
                 name = job.get("job_name") or ""
-                reason = app_config.job_filter_reject_reason(
-                    name, job.get("salary_desc") or "",
-                    job.get("active_time_desc") or "", settings)
+                # 快过滤：黑名单 / 薪资 / Boss活跃（列表数据即可判断，不含白名单）
+                reason = ""
+                if app_config.title_excluded(name, settings.get("title_exclude_keywords") or ""):
+                    reason = "命中标题黑名单"
+                elif not app_config.salary_in_range(job.get("salary_desc") or "",
+                                                    settings.get("salary_min") or "",
+                                                    settings.get("salary_max") or ""):
+                    reason = "薪资不符"
+                elif not app_config.boss_match_filter(job.get("active_time_desc") or "",
+                                                      settings.get("boss_active") or app_config.BOSS_ACTIVE_ALL):
+                    reason = "Boss活跃度不符"
                 if reason:
                     eid = str(job.get("encrypt_job_id") or "")
                     self.log("跳过（%s）：%s" % (reason, name))
@@ -128,14 +140,26 @@ class Greeter:
                         storage.mark_skipped(eid)  # 标记已过滤跳过，下轮不再取
                     skipped += 1
                     continue
-                kept.append(job)
-            jobs = kept
+                # 白名单分派
+                if app_config.title_matches_whitelist(name, whitelist_kw):
+                    greet_queue.append(job)
+                elif match_body and whitelist_kw:
+                    body_check.append(job)
+                else:
+                    eid = str(job.get("encrypt_job_id") or "")
+                    self.log("跳过（标题白名单未命中）：%s" % name)
+                    if eid:
+                        storage.mark_skipped(eid)
+                    skipped += 1
+            jobs = greet_queue + body_check
             if skipped:
                 self.log("过滤条件筛掉 %d 条（已标记跳过，不再重复处理）。" % skipped)
+            if body_check:
+                self.log("其中 %d 条标题未命中白名单，将在打开详情页后校验正文。" % len(body_check))
         if not jobs:
             self.log("没有可打招呼的岗位（本地记录/过滤条件均已筛完）。")
             return {"done": 0}
-        # 本轮只取前 limit 个通过过滤的岗位去打招呼
+        # 本轮只取前 limit 个通过过滤的岗位去打招呼（标题命中的优先）
         jobs = jobs[:limit]
         # 列出每个岗位名 + ID 短码（后6位），方便比对是否同一岗位被重复处理
         self.log("本轮尝试打招呼 %d 个岗位：%s" % (
@@ -146,7 +170,7 @@ class Greeter:
         done = 0
         for job in jobs:
             try:
-                if self._greet_one(job, phrases):
+                if self._greet_one(job, phrases, whitelist_kw, match_body):
                     eid = str(job["encrypt_job_id"])
                     storage.mark_greeted(eid)          # 写 DB
                     storage.save_greeted_id(eid, job.get("job_name") or "")  # 写本地文件
@@ -159,13 +183,27 @@ class Greeter:
         self.log("本轮打招呼完成：成功 %d / %d。" % (done, len(jobs)))
         return {"done": done, "total": len(jobs)}
 
-    def _greet_one(self, job: dict, phrases: List[str]) -> bool:
+    def _greet_one(self, job: dict, phrases: List[str], whitelist_kw: str = "",
+                   match_body: bool = True) -> bool:
         eid = job["encrypt_job_id"]
         detail_url = "https://www.zhipin.com/job_detail/%s.html" % eid
         self.bm.handle_verification(auto_slider=self.auto_slider, stop_check=self.stop_check)
         self.bm.navigate(detail_url)
         # 打开详情后先停一下读岗位，再点沟通（更像真人）
         self.bm.dwell_read(2, 5, wander=True, stop_check=self.stop_check)
+
+        # 正文白名单二次校验：标题未命中的岗位，看详情正文是否命中关键字；未命中则跳过不打招呼
+        if match_body and whitelist_kw and not app_config.title_matches_whitelist(
+                job.get("job_name") or "", whitelist_kw):
+            body = self.bm.extract_job_detail_text()
+            if not app_config.matches_whitelist(
+                    (job.get("job_name") or "") + "\n" + body, whitelist_kw):
+                eid_str = str(job.get("encrypt_job_id") or "")
+                self.log("正文未命中白名单，跳过：%s" % (job.get("job_name") or eid_str))
+                if eid_str:
+                    storage.mark_skipped(eid_str)
+                return False
+            self.log("正文命中白名单关键字，继续打招呼：%s" % (job.get("job_name") or ""))
 
         # 1) 点「立即沟通 / 打招呼」（聊天窗可能在新标签页打开）
         start = self.bm.page.locator(

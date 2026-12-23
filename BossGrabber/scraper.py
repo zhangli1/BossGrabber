@@ -49,6 +49,7 @@ class Scraper:
         max_pages = max(1, int(settings.get("max_pages") or 5))
         title_exclude_kw = settings.get("title_exclude_keywords") or ""
         title_whitelist_kw = settings.get("title_whitelist_keywords") or ""
+        match_body = bool(settings.get("whitelist_match_body", True))
 
         self.risk = False
         pages_done = 0
@@ -75,6 +76,7 @@ class Scraper:
         boss_fail_total = 0
         title_fail_total = 0
         whitelist_fail_total = 0
+        body_pending_total = 0  # 本轮标题未命中但已入库、待打招呼时正文验证的条数
         all_kept = []  # 本轮所有通过过滤的岗位（已去重），用于日志汇总
         seen_kept_ids = set()  # 本轮已保留的岗位 id（跨页/同页去重）
         dedup_total = 0  # 本轮因重复被去重的条数
@@ -111,6 +113,7 @@ class Scraper:
                     boss_fail = 0
                     title_fail = 0
                     whitelist_fail = 0
+                    body_pending_page = 0
                     dedup_page = 0
                     kept_jobs = []
                     kept_ids = set()
@@ -123,18 +126,29 @@ class Scraper:
                         job_name = job.get("jobName") or ""
                         ok_salary = app_config.salary_in_range(salary_desc, salary_min, salary_max)
                         ok_boss = app_config.boss_match_filter(active, boss_active)
+                        reason = ""
+                        body_pending = False
                         if not ok_salary:
-                            salary_fail += 1
-                            page_results.append((job, False, "薪资不符"))
+                            reason = "薪资不符"
                         elif not ok_boss:
-                            boss_fail += 1
-                            page_results.append((job, False, "Boss活跃度不符"))
-                        elif not app_config.title_matches_whitelist(job_name, title_whitelist_kw):
-                            whitelist_fail += 1
-                            page_results.append((job, False, "标题白名单未命中"))
+                            reason = "Boss活跃度不符"
                         elif app_config.title_excluded(job_name, title_exclude_kw):
-                            title_fail += 1
-                            page_results.append((job, False, "标题排除"))
+                            reason = "标题排除"
+                        elif not app_config.title_matches_whitelist(job_name, title_whitelist_kw):
+                            # 标题未命中白名单：开启正文匹配时先入库，待打招呼打开详情页再校验正文；否则当场丢弃
+                            whitelist_fail += 1
+                            if match_body and title_whitelist_kw:
+                                body_pending = True
+                            else:
+                                reason = "标题白名单未命中"
+                        if reason:
+                            page_results.append((job, False, reason))
+                            if reason == "薪资不符":
+                                salary_fail += 1
+                            elif reason == "Boss活跃度不符":
+                                boss_fail += 1
+                            elif reason == "标题排除":
+                                title_fail += 1
                         else:
                             eid = job.get("encryptJobId") or job.get("jobId")
                             eid_str = str(eid) if eid else ""
@@ -149,7 +163,10 @@ class Scraper:
                                 kept_jobs.append(job)
                                 if eid_str:
                                     seen_kept_ids.add(eid_str)
-                                page_results.append((job, True, "保留"))
+                                page_results.append((job, True,
+                                                     "标题未命中-待正文验证" if body_pending else "保留"))
+                                if body_pending:
+                                    body_pending_page += 1
                         if len(samples) < 3:
                             samples.append((
                                 job_name, salary_desc, active,
@@ -177,11 +194,12 @@ class Scraper:
                     boss_fail_total += boss_fail
                     title_fail_total += title_fail
                     whitelist_fail_total += whitelist_fail
+                    body_pending_total += body_pending_page
 
                     self.log(
                         "第 %d 页（%s·%s）：接口返回 %d 条 → 薪资过滤掉 %d，Boss活跃度过滤掉 %d，"
-                        "白名单未命中 %d，标题排除 %d，重复去重 %d，保留 %d 条。"
-                        % (page, city_name, kw or "默认", len(jobs), salary_fail, boss_fail, whitelist_fail, title_fail, dedup_page, len(kept_jobs))
+                        "白名单未命中 %d（其中 %d 条待正文验证），标题排除 %d，重复去重 %d，保留 %d 条。"
+                        % (page, city_name, kw or "默认", len(jobs), salary_fail, boss_fail, whitelist_fail, body_pending_page, title_fail, dedup_page, len(kept_jobs))
                     )
 
                     # ---- 诊断：原始有数据但全被筛掉时，打印样例帮助定位 ----
@@ -250,8 +268,8 @@ class Scraper:
 
         self.log(
             "本轮完成：接口返回 %d 条，薪资过滤掉 %d，Boss活跃度过滤掉 %d，"
-            "白名单未命中 %d，标题排除 %d，重复去重 %d，最终保留 %d 条（其中新增 %d 条）。"
-            % (total, salary_fail_total, boss_fail_total, whitelist_fail_total,
+            "白名单未命中 %d（其中 %d 条待正文验证），标题排除 %d，重复去重 %d，最终保留 %d 条（其中新增 %d 条）。"
+            % (total, salary_fail_total, boss_fail_total, whitelist_fail_total, body_pending_total,
                title_fail_total, dedup_total, kept, new_count)
         )
         # ---- 本轮最终保留岗位汇总清单（含链接，方便排查）----
