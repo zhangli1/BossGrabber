@@ -441,8 +441,11 @@ class BrowserManager:
     def is_logged_in(self) -> bool:
         """检测是否已登录：登录按钮不存在，或出现用户头像。"""
         try:
-            self.navigate(app_config.LOGIN_URL)
-            _human_sleep(1.5, 0.5)
+            # 已在 zhipin 域内就不重复导航，减少高频刷首页的异常导航指纹
+            cur = (self.page.url or "") if self.page else ""
+            if "zhipin.com" not in cur:
+                self.navigate(app_config.LOGIN_URL)
+                _human_sleep(1.5, 0.5)
             # 登录按钮存在 = 未登录
             login_btn = self.page.locator(
                 "a.header-login-btn, .header-login-btn, a[ka='header-login']"

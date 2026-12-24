@@ -70,6 +70,8 @@ class App:
         self.var_auto_slider = BooleanVar(value=bool(s.get("auto_slider")))
         self.var_prevent_sleep = BooleanVar(value=bool(s.get("prevent_sleep", True)))
         self.var_whitelist_match_body = BooleanVar(value=bool(s.get("whitelist_match_body", True)))
+        self.var_login_cooldown = StringVar(value=str(s.get("login_cooldown_minutes", 240)))
+        self.var_risk_cooldown = StringVar(value=str(s.get("risk_cooldown_minutes", 60)))
 
     # ---------------- 界面 ----------------
     def _build_ui(self):
@@ -145,12 +147,19 @@ class App:
         ttk.Checkbutton(f1, text="正文也匹配白名单", variable=self.var_whitelist_match_body).grid(
             row=4, column=6, sticky="w", **pad)
 
+        ttk.Label(f1, text="登录冷却(分)：").grid(row=5, column=0, sticky="e", **pad)
+        ttk.Entry(f1, textvariable=self.var_login_cooldown, width=7).grid(row=5, column=1, **pad)
+        ttk.Label(f1, text="风控冷却(分)：").grid(row=5, column=2, sticky="e", **pad)
+        ttk.Entry(f1, textvariable=self.var_risk_cooldown, width=7).grid(row=5, column=3, **pad)
+        ttk.Label(f1, text="检测到被踢/风控后停止操作冷却，避免反复重登加重封禁；停止再开始可立即重试。",
+                  foreground="gray").grid(row=5, column=4, columnspan=5, sticky="w", **pad)
+
         ttk.Label(f1, text="城市：下拉可勾选多个，或城市代码框英文逗号分隔多个；留空默认全国。  "
                         "岗位关键词：多个用英文逗号分隔（如 go,golang,python），逐个搜索合并结果；留空抓默认列表。  "
                         "标题排除：逗号/换行分隔，命中任一即排除（如 外包,实习）。  "
                         "静默时段：每行 HH:MM-HH:MM，支持跨天（如 23:00-09:00）；期间不抓取、允许系统睡眠并关闭浏览器。  "
                         "节奏档位：越慢越像真人越安全（刚被封建议保守/平衡）；自动滑块默认关，遇验证请手动完成。",
-                  foreground="gray").grid(row=5, column=0, columnspan=9, sticky="w", **pad)
+                  foreground="gray").grid(row=6, column=0, columnspan=9, sticky="w", **pad)
         f1.columnconfigure(5, weight=1)
 
         # 打招呼区
@@ -237,6 +246,8 @@ class App:
             "auto_slider": self.var_auto_slider.get(),
             "prevent_sleep": self.var_prevent_sleep.get(),
             "whitelist_match_body": self.var_whitelist_match_body.get(),
+            "login_cooldown_minutes": self._to_int(self.var_login_cooldown.get(), 240),
+            "risk_cooldown_minutes": self._to_int(self.var_risk_cooldown.get(), 60),
         }
         app_config.save_settings(s)
         return s

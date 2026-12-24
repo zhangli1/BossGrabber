@@ -162,6 +162,8 @@ DEFAULT_SETTINGS = {
     "title_whitelist_keywords": "", # 标题白名单：逗号/换行分隔，命中任一才保留；留空则不限制
     "whitelist_match_body": True,   # 白名单也匹配岗位详情正文：标题未命中但正文命中关键字的岗位，打招呼前打开详情页二次校验
     "quiet_periods": "",            # 静默时段：每行 HH:MM-HH:MM，支持跨天（如 23:00-09:00）
+    "login_cooldown_minutes": 240,  # 检测到登录态丢失（被踢下线）后的冷却时长（分钟），期间不启动浏览器/不检测登录，避免反复重登加重封禁
+    "risk_cooldown_minutes": 60,    # 检测到风控信号后的冷却时长（分钟）
 }
 
 

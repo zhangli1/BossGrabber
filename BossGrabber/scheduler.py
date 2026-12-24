@@ -110,6 +110,7 @@ class Scheduler:
         self.wake_evt = threading.Event()
         self.thread: threading.Thread = None
         self._in_quiet: bool = None   # 上一时段状态：None=未知，True/False=是否处于静默时段
+        self._cooldown_until: float = 0.0   # 风控/登录冷却截止时间戳；冷却期内不启动浏览器、不检测登录
 
     # ---- UI 辅助 ----
     def _log(self, text: str):
@@ -148,6 +149,7 @@ class Scheduler:
             _allow_sleep()
             self._sleep_prevented = False
         self._in_quiet = None
+        self._cooldown_until = 0.0   # 停止后重置冷却，用户重新开始可立即重试
         self._status("已停止")
 
     def run_now(self):
@@ -181,6 +183,18 @@ class Scheduler:
                 pass
             self._log("进入静默时段，已关闭浏览器。")
         self._in_quiet = now_quiet
+
+    # ---- 风控/登录冷却 ----
+    def _enter_cooldown(self, minutes, reason: str):
+        """进入冷却：minutes 分钟内不启动浏览器、不检测登录，避免反复操作加重封禁。
+        用户点「停止」再「开始」会重置冷却，可立即重试。"""
+        try:
+            minutes = max(1, int(minutes))
+        except Exception:
+            minutes = 60
+        self._cooldown_until = time.time() + minutes * 60
+        self._log("⚠ 检测到「%s」，进入 %d 分钟冷却：期间不启动浏览器、不检测登录，避免反复操作加重风控。"
+                  "如需立即重试请点停止再开始。" % (reason, minutes))
 
     # ---- 主循环 ----
     def _backoff_factor(self) -> float:
@@ -240,6 +254,12 @@ class Scheduler:
             self._log("当前处于静默时段「%s」，跳过本轮抓取，不请求数据。" % quiet)
             self._status("静默时段，跳过")
             return {}
+        # 风控/登录冷却期：不启动浏览器、不检测登录，避免反复重登加重封禁
+        if time.time() < self._cooldown_until:
+            remain = int(self._cooldown_until - time.time())
+            self._log("风控/登录冷却中（剩余约 %d 分钟），本轮不启动浏览器，避免加重封禁。" % (remain // 60))
+            self._status("冷却中 %02d:%02d" % (remain // 3600, (remain % 3600) // 60))
+            return {}
         self._status("抓取中…")
         try:
             self.bm.start()
@@ -251,6 +271,12 @@ class Scheduler:
         try:
             s = self.settings_provider()
             res = self.scraper.run_once(s, stop_check=self.stop_evt.is_set) or {}
+            # 登录态丢失 / 风控信号 → 进入冷却，避免反复重登/重试加重封禁
+            if isinstance(res, dict):
+                if res.get("error") == "未登录":
+                    self._enter_cooldown(s.get("login_cooldown_minutes", 240), "登录态丢失（疑似被踢下线）")
+                elif res.get("risk"):
+                    self._enter_cooldown(s.get("risk_cooldown_minutes", 60), "风控信号")
             # 触发风控信号时不继续打招呼，先退避
             if (isinstance(res, dict) and "error" not in res
                     and not res.get("risk") and s.get("greet_enabled")):
