@@ -109,6 +109,7 @@ class Scheduler:
         self.stop_evt = threading.Event()
         self.wake_evt = threading.Event()
         self.thread: threading.Thread = None
+        self._in_quiet: bool = None   # 上一时段状态：None=未知，True/False=是否处于静默时段
 
     # ---- UI 辅助 ----
     def _log(self, text: str):
@@ -129,14 +130,12 @@ class Scheduler:
             return
         self.stop_evt.clear()
         self.wake_evt.clear()
-        # 运行期间阻止系统睡眠（可在设置里关闭），锁屏后也能继续抓取
+        # 初始按当前时段决定电源请求（静默时段不阻止睡眠，非静默按开关阻止）
         self._sleep_prevented = False
+        self._in_quiet = None
         try:
             s = self.settings_provider()
-            if s.get("prevent_sleep", True):
-                _prevent_sleep()
-                self._sleep_prevented = True
-                self._log("已阻止系统睡眠（锁屏后将继续抓取）。")
+            self._sync_power_by_period((s.get("quiet_periods") or "").strip())
         except Exception:
             pass
         self.thread = threading.Thread(target=self._loop, daemon=True)
@@ -148,10 +147,40 @@ class Scheduler:
         if getattr(self, "_sleep_prevented", False):
             _allow_sleep()
             self._sleep_prevented = False
+        self._in_quiet = None
         self._status("已停止")
 
     def run_now(self):
         self.wake_evt.set()
+
+    # ---- 时段电源切换 ----
+    def _sync_power_by_period(self, quiet_str: str):
+        """根据当前是否处于静默时段，动态切换电源请求与浏览器：
+        - 静默时段：不阻止系统睡眠（跟随系统熄屏/睡眠）+ 关闭浏览器
+        - 非静默时段：按「阻止系统睡眠」开关决定是否阻止睡眠；浏览器由下一轮 _round 自动打开
+        幂等：目标状态与当前一致时不重复操作。"""
+        s = self.settings_provider()
+        prevent = bool(s.get("prevent_sleep", True))
+        now_quiet = bool(quiet_str) and app_config.is_in_quiet_periods(quiet_str)
+        should_prevent = (not now_quiet) and prevent
+        # 电源请求：目标与当前不一致才切换
+        if should_prevent != getattr(self, "_sleep_prevented", False):
+            if should_prevent:
+                _prevent_sleep()
+                self._sleep_prevented = True
+                self._log("已阻止系统睡眠（锁屏后将继续抓取）。")
+            else:
+                _allow_sleep()
+                self._sleep_prevented = False
+                self._log("已允许系统睡眠（跟随系统电源设置）。")
+        # 仅在「非静默 → 静默」跳变时关闭浏览器（退出静默时下一轮 bm.start 会重开）
+        if now_quiet and getattr(self, "_in_quiet", None) is False:
+            try:
+                self.bm.stop()
+            except Exception:
+                pass
+            self._log("进入静默时段，已关闭浏览器。")
+        self._in_quiet = now_quiet
 
     # ---- 主循环 ----
     def _backoff_factor(self) -> float:
@@ -181,6 +210,12 @@ class Scheduler:
                 wait, time.strftime("%H:%M:%S", time.localtime(next_t)), tag))
             self.wake_evt.clear()
             while time.time() < next_t and not self.stop_evt.is_set():
+                # 每秒检测时段切换：进入/退出静默时及时切换电源与浏览器
+                try:
+                    s = self.settings_provider()
+                    self._sync_power_by_period((s.get("quiet_periods") or "").strip())
+                except Exception:
+                    pass
                 if self.wake_evt.wait(timeout=1.0):
                     break
             if self.stop_evt.is_set():
@@ -196,10 +231,12 @@ class Scheduler:
         self._log("定时任务已停止。")
 
     def _round(self) -> dict:
-        # 静默时段内不请求数据（支持跨天，如 23:00-09:00）
+        # 同步时段对应的电源/浏览器状态（兜底：确保即使等待循环未触发，状态也是最新的）
         s0 = self.settings_provider()
         quiet = (s0.get("quiet_periods") or "").strip()
-        if quiet and app_config.is_in_quiet_periods(quiet):
+        self._sync_power_by_period(quiet)
+        # 静默时段内不请求数据（支持跨天，如 23:00-09:00）
+        if self._in_quiet:
             self._log("当前处于静默时段「%s」，跳过本轮抓取，不请求数据。" % quiet)
             self._status("静默时段，跳过")
             return {}
